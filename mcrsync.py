@@ -3622,6 +3622,69 @@ class NotBusy:
 NOT_BUSY = NotBusy()
 
 
+class LogFile:
+    """Copy of the run log, written while the user has it switched on. One
+    file per session: switched on again, it continues the same file with
+    the lines logged meanwhile. Not thread-safe: the caller serializes
+    start, write and stop."""
+
+    def __init__(self):
+        self.path = None
+        self.file = None
+        # why writing failed and logging switched itself off
+        self.error = ""
+        # number of log lines (counted from the session start) in the file
+        self.logged = 0
+
+    def is_on(self):
+        return self.file is not None
+
+    def start(self, lines, total):
+        """lines are the last of the total lines logged so far. Writes
+        those not in the file yet. Returns an error text, or "" on success."""
+        path = self.path or os.path.abspath(time.strftime("mcrsync-%Y-%m-%d_%H%M%S.log"))
+        out = []
+        if self.path is None:
+            out.append("mcrsync log, started " + time.strftime("%Y-%m-%d %H:%M:%S %z"))
+        missed = total - self.logged
+        if missed > len(lines):
+            out.append("(log lines missing here: {} - dropped from memory before they "
+                       "could be written)".format(missed - len(lines)))
+        out += lines[len(lines) - min(missed, len(lines)):]
+        try:
+            # surrogateescape: names with undecodable bytes are written as they are
+            self.file = open(path, "a", encoding="utf-8", errors="surrogateescape")
+            self.file.write("\n".join(out) + "\n")
+            self.file.flush()
+        except OSError as e:
+            self.stop()
+            return "{}: {}".format(path, e.strerror or e)
+        self.path = path
+        self.error = ""
+        self.logged = total
+        return ""
+
+    def write(self, line, total):
+        """Returns an error text if writing failed; logging is then off."""
+        try:
+            self.file.write(line + "\n")
+            self.file.flush()
+            self.logged = total
+        except OSError as e:
+            self.error = e.strerror or str(e)
+            self.stop()
+            return self.error
+        return ""
+
+    def stop(self):
+        f, self.file = self.file, None
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+
+
 class BusyIndicator:
     """'with busy:' around something slow the main thread waits for
     (listing a remote folder, checking an rclone remote, ...): a
@@ -3835,7 +3898,12 @@ HELP_TEXT = [
     "          file, conflict, error and connection event of this",
     "          session, with times. It follows new lines; scroll",
     "          with Up/Down/PgUp/PgDn/Home, End follows again.",
-    "          Keeps the last 5000 lines (not saved to disk).",
+    "          Keeps the last 5000 lines. W writes the log to",
+    "          mcrsync-<date>_<time>.log in the folder mcrsync was",
+    "          started from: the lines still kept, then every new",
+    "          one. W again stops writing; switched on once more,",
+    "          it continues the same file with the lines logged",
+    "          meanwhile.",
     "  S       Save the current queue (+ rsync options) to a file",
     "          (asks before overwriting an existing file)",
     "  L       Load a queue (+ rsync options) from a file. If the",
@@ -4056,6 +4124,8 @@ HELP_TEXT = [
     "  D               Restore the selected tool's built-in defaults",
     "                  (rsync: -a -u --stats --itemize-changes,",
     "                  rclone: --update --links)",
+    "  W               Write the log to a file, or stop writing it (as W",
+    "                  in the RUN LOG)",
     "  Enter           Confirm and start the run. If -u/--update is not",
     "                  in the flags you'll get an extra confirmation,",
     "                  because that flag is what protects newer target",
@@ -4227,6 +4297,9 @@ class App:
         self.run_dry = False
         self.log_scroll = None    # None = follow the end of the log
         self.log_dropped = False
+        # lines logged this session, dropped ones included
+        self.log_count = 0
+        self.log_file = LogFile()
 
         # Background, lazy queue-item size estimation. A single worker
         # thread processes items sequentially so there's exactly one place
@@ -4269,11 +4342,39 @@ class App:
     LOG_MAX = 5000
 
     def log(self, text):
+        line = time.strftime("%H:%M:%S ") + text
         with self.lock:
-            self.log_lines.append(time.strftime("%H:%M:%S ") + text)
+            self.log_lines.append(line)
+            self.log_count += 1
+            if self.log_file.is_on():
+                error = self.log_file.write(line, self.log_count)
+                if error:
+                    self.log_lines.append(time.strftime("%H:%M:%S ") +
+                                          "LOG FILE: writing {} failed, stopped writing it: {}".format(
+                                              self.log_file.path, error))
+                    self.log_count += 1
             if len(self.log_lines) > App.LOG_MAX:
                 self.log_lines = self.log_lines[-App.LOG_MAX:]
                 self.log_dropped = True
+
+    def toggle_log_file(self):
+        with self.lock:
+            if self.log_file.is_on():
+                self.log_file.stop()
+                return
+            error = self.log_file.start(self.log_lines, self.log_count)
+        if error:
+            message(self.stdscr, "Can't write the log to " + error)
+
+    def log_file_key(self):
+        return "W:stop writing" if self.log_file.is_on() else "W:write log"
+
+    def log_file_state(self):
+        if self.log_file.is_on():
+            return self.log_file.path
+        if self.log_file.error:
+            return "write failed - off"
+        return "off"
 
     def running_item(self):
         for it in self.queue:
@@ -5147,10 +5248,10 @@ class App:
             help_text = "Esc/H/?:close  Up/Down/PgUp/PgDn:scroll  Q:quit"
         elif self.view == VIEW_LOG:
             help_text = ("Esc/G:close  Up/Down/PgUp/PgDn:scroll  End:follow new lines  "
-                         "P:pause  X:stop  Q:quit")
+                         "P:pause  X:stop  " + self.log_file_key() + "  Q:quit")
         else:
             help_text = ("?/H:help  Up/Down:move  Space:toggle  E:edit as text  D:defaults  "
-                         "Enter:confirm&run  Esc:cancel  Q:quit")
+                         + self.log_file_key() + "  Enter:confirm&run  Esc:cancel  Q:quit")
         # Run state goes first so a narrow terminal can't cut it off.
         run_state = ""
         if self.running:
@@ -5357,8 +5458,9 @@ class App:
             self.log_scroll = None
         else:
             scroll = max(0, self.log_scroll)
-        title = " RUN LOG - {} line(s){}{} ".format(
+        title = " RUN LOG - {} line(s){}{}{} ".format(
             len(lines), ", oldest dropped" if self.log_dropped else "",
+            " - writing to " + os.path.basename(self.log_file.path) if self.log_file.is_on() else "",
             "" if self.log_scroll is None else " - scrolled, End: follow new lines")
         self.draw_frame_title(win, title)
         for i in range(page_h):
@@ -5401,6 +5503,8 @@ class App:
             self.toggle_pause()
         elif c == ord('x'):
             self.stop_run()
+        elif c == ord('w'):
+            self.toggle_log_file()
 
     def draw_verify(self, h, w):
         win = curses.newwin(h - 1, w, 0, 0)
@@ -5551,7 +5655,7 @@ class App:
             if n == self.options_index:
                 attr |= curses.A_REVERSE
             lines.append((text, attr, n))
-        list_h = max(1, min(len(lines), h - 6 - len(tail)))
+        list_h = max(1, min(len(lines), h - 7 - len(tail)))
         pos = next(i for i, l in enumerate(lines) if l[2] == self.options_index)
         scroll = max(0, pos - list_h + 1)
         for i in range(list_h):
@@ -5562,13 +5666,14 @@ class App:
 
         y = 2 + list_h
         for indent, line, attr in tail:
-            if y >= h - 3:
+            if y >= h - 4:
                 break
             safe_addstr(win, y, indent, line, attr)
             y += 1
 
+        safe_addstr(win, h - 4, 2, "Log file: " + self.log_file_state())
         safe_addstr(win, h - 3, 2,
-                    "[Space] Toggle   [E] Edit as text   [D] Defaults   "
+                    "[Space] Toggle   [E] Edit as text   [D] Defaults   [W] Log file   "
                     "[Enter] Confirm & run   [Esc] Cancel", curses.A_BOLD)
         win.noutrefresh()
 
@@ -5623,6 +5728,8 @@ class App:
             if confirm(self.stdscr, "Restore default {} flags ({})?".format(
                     tool, " ".join(flags.DEFAULTS)), self.bright_red_attr):
                 self.set_opts(tool, list(flags.DEFAULTS))
+        elif c == ord('w'):
+            self.toggle_log_file()
         elif c in Keys.ENTER:
             self.confirm_and_run()
         elif c == Keys.ESC:

@@ -561,6 +561,25 @@ class UiTest(unittest.TestCase):
             self.assertRegex(name, r"^f\d$")
             self.assertEqual(os.path.getsize(os.path.join(self.root, "dst", "big1", name)), 400000)
 
+    def test_write_log_from_log_view(self):
+        self.start()
+        self.keys("g")
+        self.wait_for("W:write log")
+        self.keys("w")
+        s = self.wait_for("- writing to mcrsync-")
+        self.assertIn("W:stop writing", s)
+        logs = [n for n in os.listdir(self.root) if n.startswith("mcrsync-")]
+        self.assertEqual(len(logs), 1)
+        self.keys("w")
+        self.wait_for("W:write log")
+        with open(os.path.join(self.root, logs[0])) as f:
+            lines = f.read().splitlines()
+        self.assertTrue(lines[0].startswith("mcrsync log, started "))
+        # on again continues the same file
+        self.keys("w")
+        self.wait_for("- writing to " + logs[0])
+        self.assertEqual([n for n in os.listdir(self.root) if n.startswith("mcrsync-")], logs)
+
     def test_small_terminal(self):
         subprocess.check_call(["tmux", "new-session", "-d", "-s", self.SESSION, "-x", "40",
                                "-y", "12", "-c", self.root, NO_UPDATE_CHECK + "python3 {0}; sleep 600".format(APP)])

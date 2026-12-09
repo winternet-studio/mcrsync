@@ -139,7 +139,7 @@ Values must be attached with `=` (`--exclude='*.tmp'`, not `--exclude '*.tmp'`),
 * `?` or `H`: Show Help.
 * `T`: Toggle between NAV (browser) view and QUEUE editor view.
 * `V`: Open/close the VERIFY view (useful to inspect after a run).
-* `G`: Open/close the RUN LOG. `Up`/`Down`/`PgUp`/`PgDn`/`Home` scroll back, `End` follows new lines again.
+* `G`: Open/close the RUN LOG. `Up`/`Down`/`PgUp`/`PgDn`/`Home` scroll back, `End` follows new lines again. `W` writes the log to `mcrsync-<date>_<time>.log` in the folder mcrsync was started from (the lines still kept, then every new one); `W` again stops. Switched on once more, it continues the same file with the lines logged meanwhile.
 * `S`: Save the current queue and flags to a JSON file.
 * `L`: Load a queue from a JSON file. If its flags differ from yours, they are shown in full and you choose whether to use them.
 * `F8`: Open the Run Options screen to run the queue.
@@ -168,6 +168,7 @@ Values must be attached with `=` (`--exclude='*.tmp'`, not `--exclude '*.tmp'`),
 rsync and rclone each have their own flags, which apply to every queue item copied with that tool. Only the tools the queue uses are shown.
 * `Up` / `Down`: Move through the flag checkboxes. `Space`: Switch the selected flag on or off.
 * `E`: Edit all flags of the selected tool as text (shell-style quoting). `D`: Restore that tool's defaults.
+* `W`: Write the log to a file, or stop writing it (as in the RUN LOG).
 * `Enter`: Confirm and start the run (asks again if `-u`/`--update` is off). `Esc`: Go back without running.
 
 ### Typing Text (all popups and prompts)

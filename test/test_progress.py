@@ -350,7 +350,8 @@ class RemoteProgressTest(RemoteBase):
 
 
 class AppProgressTextTest(unittest.TestCase):
-    def make_app(self):
+    @staticmethod
+    def make_app():
         app = m.App.__new__(m.App)
         app.queue = [m.QueueItem("/a", "/b"), m.QueueItem("/c", "/d")]
         app.running = True
@@ -360,6 +361,8 @@ class AppProgressTextTest(unittest.TestCase):
         app.lock = threading.Lock()
         app.log_lines = []
         app.log_dropped = False
+        app.log_count = 0
+        app.log_file = m.LogFile()
         return app
 
     def test_states(self):
@@ -389,6 +392,108 @@ class AppProgressTextTest(unittest.TestCase):
         self.assertEqual(len(app.log_lines), m.App.LOG_MAX)
         self.assertTrue(app.log_dropped)
         self.assertRegex(app.log_lines[-1], r"^\d\d:\d\d:\d\d line {0}$".format(m.App.LOG_MAX + 9))
+
+
+class LogFileTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.app = AppProgressTextTest.make_app()
+
+    def tearDown(self):
+        self.app.log_file.stop()
+        os.chdir(self.cwd)
+        shutil.rmtree(self.tmp)
+
+    def read(self):
+        with open(self.app.log_file.path or self.path, encoding="utf-8",
+                  errors="surrogateescape") as f:
+            return f.read().splitlines()
+
+    def test_kept_lines_then_new_ones_until_stopped(self):
+        app = self.app
+        app.log("before \udcff")
+        app.toggle_log_file()
+        self.path = app.log_file.path
+        self.assertRegex(os.path.basename(self.path),
+                         r"^mcrsync-\d{4}-\d\d-\d\d_\d{6}\.log$")
+        self.assertEqual(os.path.dirname(self.path), os.getcwd())
+        app.log("during")
+        app.toggle_log_file()
+        self.assertFalse(app.log_file.is_on())
+        app.log("after")
+        lines = self.read()
+        self.assertRegex(lines[0], r"^mcrsync log, started \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}$")
+        self.assertRegex(lines[1], r"^\d\d:\d\d:\d\d before \udcff$")
+        self.assertRegex(lines[2], r"^\d\d:\d\d:\d\d during$")
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(app.log_file_state(), "off")
+        # on again: same file, only the lines it doesn't have yet
+        app.toggle_log_file()
+        self.assertEqual(app.log_file.path, self.path)
+        app.log("later")
+        self.assertEqual([l[9:] for l in self.read()[1:]], ["before \udcff", "during", "after", "later"])
+        self.assertEqual(len(app.log_lines), 4)
+        self.assertEqual(app.log_file_state(), self.path)
+
+    def test_dropped_lines_noted(self):
+        app = self.app
+        old_max = m.App.LOG_MAX
+        m.App.LOG_MAX = 3
+        try:
+            for i in range(5):
+                app.log("first {0}".format(i))
+            app.toggle_log_file()
+            self.path = app.log_file.path
+            app.toggle_log_file()
+            for i in range(4):
+                app.log("off {0}".format(i))
+            app.toggle_log_file()
+        finally:
+            m.App.LOG_MAX = old_max
+        lines = self.read()
+        note = "(log lines missing here: {} - dropped from memory before they could be written)"
+        self.assertEqual(lines[1], note.format(2))
+        self.assertEqual([l[9:] for l in lines[2:5]], ["first 2", "first 3", "first 4"])
+        self.assertEqual(lines[5], note.format(1))
+        self.assertEqual([l[9:] for l in lines[6:]], ["off 1", "off 2", "off 3"])
+
+    def test_write_failure_switches_off(self):
+        app = self.app
+        app.toggle_log_file()
+
+        class Full(object):
+            def write(self, text):
+                raise OSError(28, "No space left on device")
+
+            def close(self):
+                pass
+
+        app.log_file.file.close()
+        app.log_file.file = Full()
+        app.log("copied: x")
+        self.assertFalse(app.log_file.is_on())
+        self.assertEqual(app.log_file_state(), "write failed - off")
+        self.assertIn("stopped writing it: No space left on device", app.log_lines[-1])
+        app.log("more")     # no further attempts
+        self.assertTrue(app.log_lines[-1].endswith(" more"))
+
+    def test_cannot_open(self):
+        def refuse(*args, **kwargs):
+            raise OSError(13, "Permission denied")
+
+        f = m.LogFile()
+        m.open = refuse
+        try:
+            error = f.start(["x"], 1)
+        finally:
+            del m.open
+        self.assertRegex(error, r"/mcrsync-[^/]+\.log: Permission denied$")
+        self.assertFalse(f.is_on())
+        self.assertIsNone(f.path)
+        self.assertEqual(f.start(["x"], 1), "")
+        f.stop()
 
 
 if __name__ == "__main__":
