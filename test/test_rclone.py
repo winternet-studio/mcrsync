@@ -841,6 +841,7 @@ class RcloneUiTest(unittest.TestCase):
         self.keys("o")
         self.wait_for("Connect SOURCE pane to rclone")
         self.keys("Escape")
+        self.keys("Down")           # past ".."
         self.keys("c")              # photos (target is the other folder)
         self.keys("F8")
         s = self.wait_for("RUN OPTIONS")
@@ -870,6 +871,7 @@ class RcloneUiTest(unittest.TestCase):
         self.keys("Enter")
         self.wait_for("TARGET [rclone loc]")
         self.keys("Tab")
+        self.keys("Down")           # past ".."
         self.keys("c")
         self.keys("F8")
         self.wait_for("RUN OPTIONS")
@@ -947,6 +949,7 @@ class RcloneUiTest(unittest.TestCase):
 
         normal = border()
         self.assertNotIn("working", normal)
+        self.keys("Down")               # past ".."
         self.keys("Right", delay=0)     # enter 'slow': 2s listing
         frames = set()
         end = time.time() + 3
