@@ -4,6 +4,13 @@ What's new and changed in each release. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-09
+
+### Added
+
+- Option to save log to file
+- Option to stop queue execution, and terminate app properly
+
 ## [2.2.0] - 2026-11-10
 
 ### Added
