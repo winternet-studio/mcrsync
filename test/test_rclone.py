@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -584,6 +585,22 @@ class RcloneRemoteTest(RcloneBase):
         self.assertTrue(self.run_item(it))
         self.assertEqual(it.status, m.STATUS_FAIL)
         self.assertIn("directory not found", it.error_text)
+
+    def test_stop_is_immediate(self):
+        src = os.path.join(self.tmp, "src")
+        os.makedirs(src)
+        for i in range(4):
+            with open(os.path.join(src, "f{0}".format(i)), "wb") as f:
+                f.write(os.urandom(1000000))
+        it = m.QueueItem(src, self.rpath("dst"), True, None, self.spec)
+        log = []
+        threading.Timer(2, self.runner.request_stop).start()
+        start = time.time()
+        self.assertTrue(self.run_item(it, OPTS + ["--bwlimit=500k"], log))
+        self.assertLess(time.time() - start, 5)
+        self.assertEqual(it.status, m.STATUS_PENDING)
+        self.assertEqual(it.errors_list, [])
+        self.assertIn("STOPPED during " + src + " - a later run copies the rest", log)
 
     def test_pause_exit_codes(self):
         """5, 7 and 8 pause the run instead of failing the item."""

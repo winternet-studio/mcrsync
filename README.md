@@ -144,7 +144,8 @@ Values must be attached with `=` (`--exclude='*.tmp'`, not `--exclude '*.tmp'`),
 * `L`: Load a queue from a JSON file. If its flags differ from yours, they are shown in full and you choose whether to use them.
 * `F8`: Open the Run Options screen to run the queue.
 * `P`: Pause / resume queue execution (between items). If the run paused because a connection was lost, `P` logs in again first.
-* `Q`: Quit (asks for confirmation).
+* `X`: Stop the run. rsync finishes the file being copied first; rclone copies several files at once and stops right away. A later run copies the rest.
+* `Q`: Quit (asks for confirmation). A running transfer is ended.
 
 ### NAV View (File Browser)
 * `Tab`: Switch active pane between SOURCE (left) and TARGET (right).

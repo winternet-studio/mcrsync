@@ -515,6 +515,52 @@ class UiTest(unittest.TestCase):
         self.keys("Escape")
         self.wait_for("QUEUE EDITOR")
 
+    def test_stop_run_from_log(self):
+        for name in ("big1", "big2"):
+            os.makedirs(os.path.join(self.root, "src", name))
+            for i in range(3):
+                with open(os.path.join(self.root, "src", name, "f{0}".format(i)), "wb") as f:
+                    f.write(os.urandom(400000))
+        os.makedirs(os.path.join(self.root, "dst"))
+        self.start(os.path.join(self.root, "src"))
+        self.keys("Tab")
+        self.keys("Left")
+        self.wait_for("/dst")
+        self.keys("Up")
+        self.keys("Right")
+        self.wait_for("/tmp/ui/dst")
+        self.keys("Tab")
+        self.keys("Down")
+        self.keys("c")
+        self.keys("Down")
+        self.keys("c")
+        self.keys("F8")
+        self.keys("e")
+        self.keys("C-u")
+        self.type("-a -u --stats --itemize-changes --bwlimit=200")
+        self.keys("Enter")
+        self.keys("Enter")
+        self.wait_for("| copying |")
+        self.keys("g")
+        self.wait_for("RUN LOG")
+        self.keys("x")
+        self.wait_for("Stop the run after the file being copied?")
+        self.keys("y", delay=0)
+        s = self.wait_for("> STOPPING after this file - #1 ")
+        self.assertIn("[STOPPING]", s)
+        self.wait_for("STOPPED during /tmp/ui/src/big1", timeout=10)
+        s = self.wait_for("Finished [NOT SYNCED]: /tmp/ui/src/big1")
+        self.assertNotIn("Starting: /tmp/ui/src/big2", s)
+        self.keys("Escape")
+        self.wait_for("NOT SYNCED")
+        self.assertEqual(os.listdir(os.path.join(self.root, "dst")), ["big1"])
+        # only whole files, no rsync temp files, and not all of them
+        copied = os.listdir(os.path.join(self.root, "dst", "big1"))
+        self.assertTrue(1 <= len(copied) < 3, copied)
+        for name in copied:
+            self.assertRegex(name, r"^f\d$")
+            self.assertEqual(os.path.getsize(os.path.join(self.root, "dst", "big1", name)), 400000)
+
     def test_small_terminal(self):
         subprocess.check_call(["tmux", "new-session", "-d", "-s", self.SESSION, "-x", "40",
                                "-y", "12", "-c", self.root, NO_UPDATE_CHECK + "python3 {0}; sleep 600".format(APP)])

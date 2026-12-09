@@ -698,6 +698,7 @@ class RunOrderTest(unittest.TestCase):
         app = m.App.__new__(m.App)
         app.queue = [m.QueueItem("/s{0}".format(i), "/d{0}".format(i)) for i in range(n)]
         app.paused = False
+        app.stopping = False
         app.rsync_opts = m.DEFAULT_RSYNC_OPTS
         app.registry = m.ConnectionRegistry()
         app.log = lambda s: None
@@ -741,6 +742,54 @@ class RunOrderTest(unittest.TestCase):
         app.runner = FakeRunner()
         app._run_worker()
         self.assertEqual(ran, ["/s0", "/s2"])
+
+    def test_stop_finishes_current_item(self):
+        app = self.make_app(3)
+        logged = []
+        app.log = logged.append
+        ran = []
+
+        class FakeRunner(object):
+            def run_item(self, item, log_cb, opts):
+                ran.append(item.src)
+                app.stopping = True
+                item.status = m.STATUS_OK
+                return True
+
+        app.runner = FakeRunner()
+        app._run_worker()
+        self.assertEqual(ran, ["/s0"])
+        self.assertIn("Finished [{}]: /s0".format(app.queue[0].status_label()), logged)
+        self.assertEqual(logged[-1], "STOPPED")
+        self.assertFalse(app.running)
+        self.assertEqual(app.queue[1].status, m.STATUS_PENDING)
+
+    def test_stop_while_paused(self):
+        app = self.make_app(2)
+        app.paused = True
+        app.stopping = True
+        ran = []
+
+        class FakeRunner(object):
+            def run_item(self, item, log_cb, opts):
+                ran.append(item.src)
+                return True
+
+        app.runner = FakeRunner()
+        app._run_worker()
+        self.assertEqual(ran, [])
+        self.assertFalse(app.paused)
+        self.assertFalse(app.running)
+
+
+class TransfersTerminateTest(unittest.TestCase):
+    def test_terminate_ends_running_transfer(self):
+        t = m.Transfers(m.ConnectionRegistry())
+        t.terminate()   # nothing running
+        proc = subprocess.Popen(["sleep", "30"])
+        t.runners[m.TOOL_RSYNC].proc = proc
+        t.terminate()
+        self.assertIsNotNone(proc.wait(timeout=5))
 
 
 DOT_NAMES = [".a", ".bashrc", "..double", "...", ".hidden dir", ". space", ".-dash"]

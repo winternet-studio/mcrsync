@@ -355,6 +355,7 @@ class AppProgressTextTest(unittest.TestCase):
         app.queue = [m.QueueItem("/a", "/b"), m.QueueItem("/c", "/d")]
         app.running = True
         app.paused = False
+        app.stopping = False
         app.reconnect_needed = []
         app.lock = threading.Lock()
         app.log_lines = []
@@ -374,6 +375,10 @@ class AppProgressTextTest(unittest.TestCase):
         it.status = m.STATUS_RUNNING
         it.progress = P()
         self.assertTrue(app.progress_text().startswith("#2 /c | preparing"))
+        app.stopping = True
+        self.assertTrue(app.progress_text().startswith("STOPPING after this file - #2 /c | "))
+        it.status = m.STATUS_OK
+        self.assertEqual(app.progress_text(), "Stopping...")
         app.running = False
         self.assertEqual(app.progress_text(), "")
 

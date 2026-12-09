@@ -2254,6 +2254,33 @@ class Runner:
 
     def __init__(self, registry):
         self.registry = registry
+        # run_item's transfer process while it runs
+        self.proc = None
+        # Set by the main thread; shared by all runners of a Transfers
+        self.stop_requested = threading.Event()
+        # proc was ended by a stop, not by a failure
+        self.stopped = False
+
+    def request_stop(self):
+        """Called from the main thread. Ends the transfer right away."""
+        self.end_transfer()
+
+    def end_transfer(self):
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            self.stopped = True
+            proc.terminate()
+
+    def _watch(self, proc):
+        """Makes proc the running transfer; stops it if a stop came first."""
+        self.stopped = False
+        self.proc = proc
+        if self.stop_requested.is_set():
+            self.request_stop()
+
+    def _stop_item(self, item, log_cb):
+        item.status = STATUS_PENDING
+        log_cb("STOPPED during {} - a later run copies the rest".format(item.src_display()))
 
     def flags(self):
         return FLAG_SETS[self.TOOL]
@@ -2421,6 +2448,16 @@ class RsyncRunner(Runner):
 
     TOOL = TOOL_RSYNC
 
+    def __init__(self, registry):
+        super().__init__(registry)
+        # a file is being copied (run_item ends rsync after it on a stop)
+        self.transferring = False
+
+    def request_stop(self):
+        """Lets the file being copied finish; run_item stops rsync then."""
+        if not self.transferring:
+            self.end_transfer()
+
     # Output format forced on every run (it overrides a user's -i): the
     # itemize code YXcstpoguax, the file size, the name. With
     # --info=name2 rsync prints such a line for every file it checks,
@@ -2585,29 +2622,60 @@ class RsyncRunner(Runner):
         except OSError as e:
             self._fail(item, "could not start rsync: {}".format(e))
             return True
+        self.transferring = False
+        self._watch(proc)
 
         progress = item.progress
         progress.phase = Progress.SCANNING
         out_lines = []
+        # out_lines index of the file being copied
+        started = None
         fd = proc.stdout.fileno()
         for raw in RsyncRunner.segments(lambda: os.read(fd, 65536)):
             line = os.fsdecode(raw)
-            if not line.strip() or progress.feed_progress(line):
+            if not line.strip():
                 continue
+            files_done = progress.files
+            if progress.feed_progress(line):
+                # xfr# went up: the file being copied is complete
+                if progress.files != files_done:
+                    started = None
+                    self.transferring = False
+                    if self.stop_requested.is_set():
+                        self.end_transfer()
+                continue
+            parsed = RsyncRunner.parse_item(line)
+            # rsync prints a file's line as its copy starts
+            if parsed and parsed[0] in "<>" and parsed[1] == "f":
+                if self.stop_requested.is_set():
+                    self.end_transfer()
+                if self.stopped:
+                    continue
+                started = len(out_lines)
+                self.transferring = True
             out_lines.append(line)
             text = RsyncRunner.describe_line(line, dry_run)
             if text:
                 log_cb(text)
-            parsed = RsyncRunner.parse_item(line)
             if parsed:
                 progress.feed_item(*parsed)
             elif line.endswith(RsyncRunner.NEWER_SUFFIX):
                 progress.feed_conflict()
         proc.stdout.close()
         proc.wait()
+        self.proc = None
         progress.phase = Progress.DONE
         transfer_end = time.time()
         rc = proc.returncode
+
+        if rc != 0 and self.stopped:
+            if started is not None:
+                log_cb("not completed: {}".format(RsyncRunner.parse_item(out_lines[started])[3]))
+                del out_lines[started]
+            copied, newer, errors = RsyncRunner.parse_output(out_lines)
+            self._add_results(item, src_fs, dst_fs, copied, newer, dry_run)
+            self._stop_item(item, log_cb)
+            return True
 
         if rc != 0 and remote is not None and not remote.conn.check():
             item.status = STATUS_PENDING
@@ -2953,6 +3021,7 @@ class RcloneRunner(Runner):
         except FsError as e:
             self._fail(item, str(e))
             return True
+        self._watch(proc)
         copied = []
         newer = []
         errors = []
@@ -2990,9 +3059,14 @@ class RcloneRunner(Runner):
                 log_cb(text)
         proc.stdout.close()
         proc.wait()
+        self.proc = None
         progress.phase = Progress.DONE
         rc = proc.returncode
 
+        if rc != 0 and self.stopped:
+            self._add_results(item, src_fs, dst_fs, copied, newer, dry_run)
+            self._stop_item(item, log_cb)
+            return True
         if rc in RcloneCli.PAUSE_CODES:
             self._pause(item, rc, errors, log_cb)
             return False
@@ -3048,12 +3122,30 @@ class Transfers:
     def __init__(self, registry):
         self.registry = registry
         self.runners = {TOOL_RSYNC: RsyncRunner(registry), TOOL_RCLONE: RcloneRunner(registry)}
+        self.stop_requested = threading.Event()
+        for runner in self.runners.values():
+            runner.stop_requested = self.stop_requested
 
     def for_item(self, item):
         return self.runners[item.tool()]
 
     def run_item(self, item, log_cb, opts):
         return self.for_item(item).run_item(item, log_cb, opts)
+
+    def request_stop(self):
+        """Stops the running item: rsync after the file being copied,
+        rclone (several files at once) right away."""
+        self.stop_requested.set()
+        for runner in self.runners.values():
+            runner.request_stop()
+
+    def clear_stop(self):
+        self.stop_requested.clear()
+
+    def terminate(self):
+        """Ends a running transfer, so it can't outlive mcrsync."""
+        for runner in self.runners.values():
+            runner.end_transfer()
 
     def item_cmd(self, item, opts):
         return self.for_item(item).item_cmd(item, opts,
@@ -3755,7 +3847,10 @@ HELP_TEXT = [
     "          items, not mid-transfer - rsync itself can't be paused",
     "          mid-file). If the run paused because an SSH",
     "          connection was lost, P logs in again first.",
-    "  Q       Quit (asks for confirmation)",
+    "  X       Stop the run. rsync finishes the file being copied first;",
+    "          rclone copies several files at once and stops right",
+    "          away. A later run copies the rest.",
+    "  Q       Quit (asks for confirmation). Ends a running transfer.",
     "",
     "TYPING TEXT (all popups and prompts)",
     "  Fields start with the current value (e.g. the rsync flags or",
@@ -4109,6 +4204,8 @@ class App:
         self.log_lines = []             # running log, used for bottom pane / run log
         self.paused = False
         self.running = False
+        # the run ends before its next item
+        self.stopping = False
         self.run_thread = None
         # Threads: the run worker writes item results/status/progress, the
         # size worker only size_*, and the main thread only reads those while
@@ -4188,13 +4285,18 @@ class App:
         """Live line for the NAV/QUEUE views, or "" when nothing runs."""
         if not self.running:
             return ""
-        if self.paused and self.reconnect_needed:
+        if self.paused and self.reconnect_needed and not self.stopping:
             return "Waiting: connection lost - press P to log in again"
         it = self.running_item()
         if it is None:
+            if self.stopping:
+                return "Stopping..."
             return "Paused between items - press P to resume" if self.paused else "Starting next item..."
         n = self.queue.index(it) + 1 if it in self.queue else 0
-        return "#{} {} | {}".format(n, it.src_display(), it.progress.describe())
+        text = "#{} {} | {}".format(n, it.src_display(), it.progress.describe())
+        if self.stopping:
+            text = "STOPPING after this file - " + text
+        return text
 
     def last_queue_tail(self, n=5):
         return self.queue[-n:]
@@ -4371,6 +4473,8 @@ class App:
             return
         self.running = True
         self.paused = False
+        self.stopping = False
+        self.runner.clear_stop()
         self.reconnect_needed = []
         self.run_dry = any(FLAG_SETS[tool].is_dry_run(self.opts_for(tool))
                            for tool in self.queue_tools())
@@ -4392,15 +4496,19 @@ class App:
 
     def _run_worker(self):
         seen = {}
-        while True:
+        while not self.stopping:
             idx, item = self.next_run_item(seen)
             if item is None:
                 break
             if item.status in (STATUS_OK,):
                 continue
+            stopped = False
             while True:
-                while self.paused:
+                while self.paused and not self.stopping:
                     time.sleep(0.3)
+                if self.stopping:
+                    stopped = True
+                    break
                 if item.cancel_event.is_set():
                     break   # deleted from the queue while we were paused
                 # Reconnecting needs the terminal, which only the main thread
@@ -4416,14 +4524,46 @@ class App:
                 self.log("Starting: {} -> {}".format(item.src_display(), item.dst_display()))
                 if self.runner.run_item(item, self.log, self.opts_for(item.tool())):
                     break
+            if stopped:
+                break
             self.log("Finished [{}]: {}".format(item.status_label(), item.src_display()))
+        if self.stopping:
+            self.log("STOPPED")
+            self.paused = False
         self.running = False
         # Panes/curses calls must happen on the main thread - just flag it
         # and let the main loop pick it up and reload on its next tick.
         self.pending_pane_refresh = True
 
+    # rclone 1.60 was seen to do this; 1.68 cleans up
+    RCLONE_STOP_WARNING = ("rclone copies several files at once and is stopped right away. "
+                           "Older rclone versions can leave those files cut off on the target, "
+                           "and a later run with --update then skips them as newer - check "
+                           "them afterwards.")
+
+    def rclone_running(self):
+        it = self.running_item()
+        return it is not None and it.tool() == TOOL_RCLONE
+
+    def stop_run(self):
+        """Ends the run: see Transfers.request_stop for the running item."""
+        if not self.running or self.stopping:
+            return
+        if self.rclone_running():
+            text = "Stop the run now? " + App.RCLONE_STOP_WARNING
+        elif self.running_item() is not None:
+            text = "Stop the run after the file being copied? A later run copies the rest."
+        else:
+            text = "Stop the run?"
+        if not confirm(self.stdscr, text, self.bright_red_attr):
+            return
+        self.reconnect_needed = []
+        self.stopping = True
+        self.runner.request_stop()
+        self.log("STOPPING")
+
     def toggle_pause(self):
-        if not self.running:
+        if not self.running or self.stopping:
             return
         if self.paused and self.reconnect_needed:
             failed = self.registry.open_interactive(self.stdscr, self.reconnect_needed)
@@ -4997,23 +5137,26 @@ class App:
             remote_key = "O:disconnect" if pane.fs.is_remote else "O:connect"
             help_text = ("?/H:help  Tab:switch  <-/->:nav  " + remote_key + "  C:to queue"
                           "  F2:rename  Ins:mkdir  F5:refresh  T:view queue  "
-                          "V:verify  G:log  S:save  L:load  F8:run  P:pause  Q:quit")
+                          "V:verify  G:log  S:save  L:load  F8:run  P:pause  X:stop  Q:quit")
         elif self.view == VIEW_QUEUE:
             help_text = ("?/H:help  T:nav-view  V:verify  G:log  S:save  L:load  F8:run  "
-                          "P:pause  PgUp/PgDn:scroll  Q:quit")
+                          "P:pause  X:stop  PgUp/PgDn:scroll  Q:quit")
         elif self.view == VIEW_VERIFY:
             help_text = "?/H:help  Tab:cycle-tab  Enter:resolve  Esc/V:back  Q:quit"
         elif self.view == VIEW_HELP:
             help_text = "Esc/H/?:close  Up/Down/PgUp/PgDn:scroll  Q:quit"
         elif self.view == VIEW_LOG:
-            help_text = "Esc/G:close  Up/Down/PgUp/PgDn:scroll  End:follow new lines  Q:quit"
+            help_text = ("Esc/G:close  Up/Down/PgUp/PgDn:scroll  End:follow new lines  "
+                         "P:pause  X:stop  Q:quit")
         else:
             help_text = ("?/H:help  Up/Down:move  Space:toggle  E:edit as text  D:defaults  "
                          "Enter:confirm&run  Esc:cancel  Q:quit")
         # Run state goes first so a narrow terminal can't cut it off.
         run_state = ""
         if self.running:
-            if self.paused and self.reconnect_needed:
+            if self.stopping:
+                state = "STOPPING"
+            elif self.paused and self.reconnect_needed:
                 state = "PAUSED - connection lost, press P to log in again"
             elif self.paused:
                 state = "PAUSED"
@@ -5111,6 +5254,8 @@ class App:
         attr = curses.A_BOLD | curses.color_pair(Color.CYAN)
         if (it is not None and it.progress.phase == Progress.DELETING) or self.reconnect_needed:
             attr = curses.A_BOLD | curses.color_pair(Color.RED)
+        elif self.stopping:
+            attr = curses.A_BOLD | curses.color_pair(Color.YELLOW)
         safe_addstr(win, y, 2, "> " + text, attr)
 
     def status_attr(self, status):
@@ -5252,6 +5397,10 @@ class App:
             self.log_scroll = None
         elif c in (Keys.ESC, ord('g')):
             self.view = self.prev_view
+        elif c == ord('p'):
+            self.toggle_pause()
+        elif c == ord('x'):
+            self.stop_run()
 
     def draw_verify(self, h, w):
         win = curses.newwin(h - 1, w, 0, 0)
@@ -5556,7 +5705,12 @@ class App:
 
     def handle_key(self, c):
         if c == ord('q'):
-            if confirm(self.stdscr, "Quit mcrsync?", self.bright_red_attr):
+            text = "Quit mcrsync?"
+            if self.running:
+                text = "A run is in progress. Quit mcrsync and end the current transfer?"
+                if self.rclone_running():
+                    text += " " + App.RCLONE_STOP_WARNING
+            if confirm(self.stdscr, text, self.bright_red_attr):
                 return False
             return True
 
@@ -5629,6 +5783,8 @@ class App:
                 self.options_index = 0
         elif c == ord('p'):
             self.toggle_pause()
+        elif c == ord('x'):
+            self.stop_run()
         return True
 
     def handle_nav_key(self, c):
@@ -5767,7 +5923,7 @@ class App:
         elif c in (curses.KEY_DC, ord('d')):
             if self.queue and self.queue[self.queue_index].status == STATUS_RUNNING:
                 message(self.stdscr, "This item is being copied right now and can't be deleted. "
-                        "Press P to pause - the run stops after this item.")
+                        "Press X to stop the run.")
             elif self.queue and confirm(self.stdscr, "Delete selected queue item?",
                                         self.bright_red_attr):
                 doomed = self.queue[self.queue_index]
@@ -5996,7 +6152,8 @@ def exit_on_signal(signum, frame):
 
 def main(stdscr):
     # Closing the terminal (SIGHUP) or a kill (SIGTERM) must still run the
-    # finally below - otherwise the logged-in ssh masters stay alive.
+    # finally below - otherwise the logged-in ssh masters and a running
+    # transfer stay alive.
     signal.signal(signal.SIGHUP, exit_on_signal)
     signal.signal(signal.SIGTERM, exit_on_signal)
     start_path = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
@@ -6005,6 +6162,7 @@ def main(stdscr):
     try:
         app.run()
     finally:
+        app.runner.terminate()
         app.registry.close_all()
 
 
