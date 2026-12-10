@@ -6179,6 +6179,13 @@ class SelfUpdater:
         self.url = url or os.environ.get("MCRSYNC_UPDATE_URL") or UPDATE_URL
         self.path = os.path.realpath(path or __file__)
 
+    @staticmethod
+    def colored(text, code):
+        """ANSI-colored text when stdout is a terminal."""
+        if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+            return text
+        return "\033[{}m{}\033[0m".format(code, text)
+
     def download(self):
         try:
             import urllib.request
@@ -6240,12 +6247,12 @@ class SelfUpdater:
             print("Updating {} -> {}".format(VERSION, latest))
             self.replace(data)
         except PermissionError:
-            print("No permission to replace {}. Try again with sudo.".format(self.path))
+            print(self.colored("No permission to replace {}. Try again with sudo.".format(self.path), 31))
             return 1
         except Exception as e:
             print("Update failed, nothing was changed: {}".format(e))
             return 1
-        print("Updated {}".format(self.path))
+        print(self.colored("Updated {}".format(self.path), 32))
         return 0
 
 
