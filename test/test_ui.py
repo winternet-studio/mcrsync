@@ -566,7 +566,7 @@ class UiTest(unittest.TestCase):
         self.keys("g")
         self.wait_for("W:write log")
         self.keys("w")
-        s = self.wait_for("- writing to mcrsync-")
+        s = self.wait_for("- writing to " + os.path.join(self.root, "mcrsync-"))
         self.assertIn("W:stop writing", s)
         logs = [n for n in os.listdir(self.root) if n.startswith("mcrsync-")]
         self.assertEqual(len(logs), 1)
@@ -577,7 +577,7 @@ class UiTest(unittest.TestCase):
         self.assertTrue(lines[0].startswith("mcrsync log, started "))
         # on again continues the same file
         self.keys("w")
-        self.wait_for("- writing to " + logs[0])
+        self.wait_for("- writing to " + os.path.join(self.root, logs[0]))
         self.assertEqual([n for n in os.listdir(self.root) if n.startswith("mcrsync-")], logs)
 
     def test_small_terminal(self):

@@ -157,6 +157,21 @@ class ProgressParseTest(unittest.TestCase):
         self.assertIn("would copy 1 file, 10.0B", text)
         self.assertNotIn("/s", text)
 
+    def test_totals(self):
+        p = P()
+        p.phase = P.COPYING
+        p.feed_item(".", "f", 1024 ** 2, "old.jpg")
+        p.feed_progress("  2,048 100%  1.00kB/s  0:00:00 (xfr#2, to-chk=0/3)")
+        p.started -= 125
+        self.assertEqual(p.totals(), "1.0M reviewed, 3 files | copied 2 files, 2.0K | 2m 05s")
+        p.feed_conflict()
+        p.feed_item("*", "f", 0, "gone")
+        self.assertEqual(p.totals(), "1.0M reviewed, 4 files | copied 2 files, 2.0K | "
+                                     "1 conflict | 1 DELETED | 2m 05s")
+        d = P(dry_run=True)
+        d.feed_item(">", "f", 10, "x")
+        self.assertEqual(d.totals(), "10.0B reviewed, 1 file | would copy 1 file, 10.0B | 0s")
+
 
 class DescribeLineTest(unittest.TestCase):
     def test_lines(self):

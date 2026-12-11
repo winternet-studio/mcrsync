@@ -4,6 +4,14 @@ What's new and changed in each release. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Added
+
+- Totals (size, files, duration) in the run log when an item finishes
+
+### Modified
+
+- Run log view shows the full path of the log file being written
+
 ## [2.3.1] - 2026-12-11
 
 ### Modified

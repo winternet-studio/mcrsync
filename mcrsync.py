@@ -2221,6 +2221,31 @@ class Progress:
     def short_size(n):
         return format_size_si(n).replace(" ", "")
 
+    def elapsed_text(self):
+        elapsed = int(time.time() - self.started)
+        if elapsed < 60:
+            return "{}s".format(elapsed)
+        if elapsed < 3600:
+            return "{}m {:02d}s".format(elapsed // 60, elapsed % 60)
+        return format_duration(elapsed)
+
+    def totals(self):
+        """One-line summary of a finished run."""
+        parts = ["{} reviewed, {:,} file{}".format(
+            Progress.short_size(self.reviewed_bytes), self.reviewed_files,
+            "" if self.reviewed_files == 1 else "s")]
+        parts.append("{} {:,} file{}, {}".format(
+            "would copy" if self.dry_run else "copied", self.copied_files,
+            "" if self.copied_files == 1 else "s", Progress.short_size(self.copied_bytes)))
+        if self.conflicts:
+            parts.append("{:,} conflict{}".format(
+                self.conflicts, "" if self.conflicts == 1 else "s"))
+        if self.deleted:
+            parts.append("{:,} {}".format(
+                self.deleted, "would be deleted" if self.dry_run else "DELETED"))
+        parts.append(self.elapsed_text())
+        return " | ".join(parts)
+
     def describe(self):
         """One-line summary for the UI."""
         parts = [("DRY RUN " if self.dry_run else "") + self.phase]
@@ -2259,13 +2284,7 @@ class Progress:
             if self.deleted:
                 parts.append("{:,} {}".format(
                     self.deleted, "would be deleted" if self.dry_run else "DELETED"))
-        elapsed = int(time.time() - self.started)
-        if elapsed < 60:
-            parts.append("{}s".format(elapsed))
-        elif elapsed < 3600:
-            parts.append("{}m {:02d}s".format(elapsed // 60, elapsed % 60))
-        else:
-            parts.append(format_duration(elapsed))
+        parts.append(self.elapsed_text())
         if self.current and self.phase in (Progress.COPYING, Progress.DELETING):
             parts.append("now: " + self.current)
         return " | ".join(parts)
@@ -4685,6 +4704,8 @@ class App:
             if stopped:
                 break
             self.log("Finished [{}]: {}".format(item.status_label(), item.src_display()))
+            if item.progress is not None:
+                self.log("Totals: " + item.progress.totals())
         if self.stopping:
             self.log("STOPPED")
             self.paused = False
@@ -5517,7 +5538,7 @@ class App:
             scroll = max(0, self.log_scroll)
         title = " RUN LOG - {} line(s){}{}{} ".format(
             len(lines), ", oldest dropped" if self.log_dropped else "",
-            " - writing to " + os.path.basename(self.log_file.path) if self.log_file.is_on() else "",
+            " - writing to " + self.log_file.path if self.log_file.is_on() else "",
             "" if self.log_scroll is None else " - scrolled, End: follow new lines")
         self.draw_frame_title(win, title)
         for i in range(page_h):
