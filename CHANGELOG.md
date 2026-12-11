@@ -4,6 +4,8 @@ What's new and changed in each release. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-11
+
 ### Added
 
 - Totals (size, files, duration) in the run log when an item finishes
