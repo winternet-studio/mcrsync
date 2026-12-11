@@ -86,7 +86,7 @@ To update the screenshots, see [test/README.md](test/README.md#screenshots).
 
 * **Python 3.4 or higher** (Uses strictly standard libraries: `curses`, `json`, `threading`, `subprocess`, etc.)
 * **rsync** installed on the host system.
-* **For remote panes:** the OpenSSH client (`ssh`) locally, and rsync 3.1 or newer plus a POSIX shell on the remote host (any Linux server or Synology NAS will do).
+* **For remote panes:** the OpenSSH client (`ssh`) locally, and rsync plus a POSIX shell on the remote host (any Linux server or Synology NAS will do). With rsync older than 3.1 on the remote, progress is less exact, and when copying to it, newer target files are skipped without being listed as conflicts.
 * **For rclone panes:** [rclone](https://rclone.org/) 1.60 or newer in `PATH`, with your remotes set up via `rclone config`.
 * **GNU Screen or tmux (Highly Recommended):** Because large transfers can take hours, it is highly recommended to run this script inside a multiplexer like `screen` so you can detach and safely close your SSH session without interrupting the queue.
 * **A terminal of at least 48 x 15 characters.**

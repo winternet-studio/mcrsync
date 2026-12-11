@@ -162,6 +162,48 @@ class ParseOutputTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
 
 
+class OldRemoteRsyncTest(unittest.TestCase):
+    """An rsync before 3.1 on the remote rejects --info, so only the parts
+    the local rsync keeps to itself may be passed."""
+
+    def remote_fs(self, version_output, rc=0):
+        conn = m.SshConnection(m.ConnSpec("u", "h"), "/nonexistent.sock", "/dev/null")
+        conn.run = lambda script, args: (rc, b"motd\0MCRSYNC\0" + version_output, "")
+        return m.RemoteFs(conn)
+
+    def test_version_parsed_and_cached(self):
+        fs = self.remote_fs(b"rsync  version 3.0.6  protocol version 30\n")
+        self.assertEqual(fs.rsync_version(), (3, 0))
+        fs.conn.run = None
+        self.assertEqual(fs.rsync_version(), (3, 0))
+        self.assertEqual(self.remote_fs(b"rsync  version v3.2.7  protocol version 31\n")
+                         .rsync_version(), (3, 2))
+
+    def test_unknown_version_keeps_full_info(self):
+        fs = self.remote_fs(b"", rc=127)
+        self.assertEqual(fs.rsync_version(), ())
+        self.assertEqual(m.RsyncRunner.info_opt(fs, m.LOCAL_FS), (m.RsyncRunner.INFO, ""))
+
+    def test_hostile_version_output(self):
+        for out in (b"rsync  version 1" + b"9" * 5000 + b".0\n",
+                    b"rsync  version 3." + b"0" * 5000 + b"\n",
+                    b"\xff\xfe version \x00garbage",
+                    b"x" * 100000):
+            self.assertEqual(self.remote_fs(out).rsync_version(), ())
+
+    def test_info_opt(self):
+        new = self.remote_fs(b"rsync  version 3.1.0  protocol version 31\n")
+        old = self.remote_fs(b"rsync  version 3.0.6  protocol version 30\n")
+        self.assertEqual(m.RsyncRunner.info_opt(m.LOCAL_FS, m.LOCAL_FS)[0], m.RsyncRunner.INFO)
+        self.assertEqual(m.RsyncRunner.info_opt(new, m.LOCAL_FS)[0], m.RsyncRunner.INFO)
+        opt, note = m.RsyncRunner.info_opt(old, m.LOCAL_FS)
+        self.assertEqual(opt, "--info=skip1,progress2")
+        self.assertIn("3.0", note)
+        opt, note = m.RsyncRunner.info_opt(m.LOCAL_FS, old)
+        self.assertEqual(opt, "--info=progress2")
+        self.assertIn("conflicts", note)
+
+
 class QueueItemTest(unittest.TestCase):
     def test_round_trip_with_conn(self):
         spec = m.ConnSpec("u", "h", 2222, "~/.ssh/k")

@@ -1267,6 +1267,8 @@ class SshConnection:
         self.spec = spec
         self.sock_path = sock_path
         self.log_path = log_path
+        # cached by RemoteFs.rsync_version()
+        self.rsync_version = None
 
     def dest(self):
         return "{}@{}".format(self.spec.user, self.spec.host)
@@ -1416,6 +1418,9 @@ class RemoteFs(Fs):
         'fi\n')
     MKDIR_SCRIPT = 'mkdir -- "$1"'
     MAKEDIRS_SCRIPT = 'mkdir -p -- "$1"'
+    RSYNC_VERSION_SCRIPT = 'printf "\\000MCRSYNC\\000"; rsync --version'
+    # "rsync  version 3.2.7  protocol version 31" (some builds print v3.2.7)
+    RSYNC_VERSION_RE = re.compile(r"\bversion\s+v?(\d{1,4})\.(\d{1,4})\b")
 
     def __init__(self, conn):
         self.conn = conn
@@ -1501,6 +1506,20 @@ class RemoteFs(Fs):
 
     def makedirs(self, path):
         self._run_ok(RemoteFs.MAKEDIRS_SCRIPT, path)
+
+    def rsync_version(self):
+        """(major, minor) of the host's rsync, or () if unknown. Asked once
+        per connection."""
+        if self.conn.rsync_version is None:
+            try:
+                out = os.fsdecode(self._run_data(RemoteFs.RSYNC_VERSION_SCRIPT))
+            except ConnectionLost:
+                raise
+            except FsError:
+                out = ""
+            m = RemoteFs.RSYNC_VERSION_RE.search(out)
+            self.conn.rsync_version = (int(m.group(1)), int(m.group(2))) if m else ()
+        return self.conn.rsync_version
 
     def size(self, path, is_dir, cancel_event):
         """(bytes, regular files) via an rsync dry run into an empty local
@@ -2555,9 +2574,30 @@ class RsyncRunner(Runner):
         # '--': a path can never be taken as an option
         return cmd + ["--", src_fs.rsync_arg(src), dst_fs.rsync_arg(dst)]
 
+    # rsync passes the name (and, when pushing, skip) part of --info on to
+    # the remote rsync, which rejects --info before 3.1.
+    INFO = "--info=skip1,progress2,name2"
+    INFO_OLD_PULL = "--info=skip1,progress2"
+    INFO_OLD_PUSH = "--info=progress2"
+
+    @staticmethod
+    def info_opt(src_fs, dst_fs):
+        """(--info option for an item, what an old remote rsync loses or "")."""
+        remote = src_fs if src_fs.is_remote else (dst_fs if dst_fs.is_remote else None)
+        version = remote.rsync_version() if remote is not None else ()
+        if not version or version >= (3, 1):
+            return RsyncRunner.INFO, ""
+        old = "rsync {}.{} on {} is older than 3.1 - ".format(
+            version[0], version[1], remote.spec.key())
+        if remote is src_fs:
+            return RsyncRunner.INFO_OLD_PULL, old + "unchanged files don't count in the progress"
+        return RsyncRunner.INFO_OLD_PUSH, (
+            old + "target files newer than the source are skipped but not listed as "
+            "conflicts, and unchanged files don't count in the progress")
+
     def item_cmd(self, item, rsync_opts, src_fs, dst_fs):
         # added last so they win over e.g. a user's --progress
-        return self.build_cmd(list(rsync_opts) + ["--info=skip1,progress2,name2",
+        return self.build_cmd(list(rsync_opts) + [RsyncRunner.info_opt(src_fs, dst_fs)[0],
                                                   RsyncRunner.OUT_FORMAT],
                               src_fs, item.src, dst_fs, item.dst, item.is_dir)
 
@@ -2607,6 +2647,9 @@ class RsyncRunner(Runner):
                 parent = item.dst if item.is_dir else dst_fs.pathmod.dirname(item.dst)
                 if parent:
                     dst_fs.makedirs(parent)
+            note = RsyncRunner.info_opt(src_fs, dst_fs)[1]
+            if note:
+                log_cb("WARNING: " + note)
             cmd = self.item_cmd(item, rsync_opts, src_fs, dst_fs)
         except ConnectionLost as e:
             item.status = STATUS_PENDING
@@ -4141,7 +4184,8 @@ HELP_TEXT = [
     "  mcrsync always adds --info=skip1,progress2,name2 and its own",
     "  --out-format (files skipped because the target is newer, live",
     "  progress, and one line per checked file with its size) and, for",
-    "  remote items, -s -e 'ssh ...'.",
+    "  remote items, -s -e 'ssh ...'. With a remote rsync older than 3.1",
+    "  it leaves out the --info parts the remote doesn't understand.",
     "  For rclone, mcrsync adds --use-json-log --log-level DEBUG --stats 1s",
     "  (its log is how mcrsync sees progress and conflicts), so rclone",
     "  flags that change the log or progress output (-v, -q, -P,",
