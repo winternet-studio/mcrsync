@@ -4,6 +4,13 @@ What's new and changed in each release. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-11
+
+### Modified
+
+- Clean up status line
+- Support rsync older than 3.1
+
 ## [2.3.0] - 2026-12-09
 
 ### Added
