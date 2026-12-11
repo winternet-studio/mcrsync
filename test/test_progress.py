@@ -107,10 +107,11 @@ class ProgressParseTest(unittest.TestCase):
         p.feed_item(".", "f", 1024 ** 2, "old.jpg")
         p.feed_item(">", "f", 1, "photos/img 1.jpg")
         text = p.describe()
-        for part in ("copying", "reviewed 2.2M of 4.0M (54%)", "13 of 100 files",
-                     "copied 12 files, 1.2M", "2.0M/s", "now: photos/img 1.jpg"):
+        for part in ("copying | 2.2M of 4.0M (54%) | 13 of 100 files | 2.0M/s",
+                     "now: photos/img 1.jpg"):
             self.assertIn(part, text)
         self.assertNotIn("45%", text)
+        self.assertNotIn("copied", text)
         self.assertIn("| 0s |", text)
         p.started -= 125
         self.assertIn("| 2m 05s |", p.describe())
@@ -124,14 +125,23 @@ class ProgressParseTest(unittest.TestCase):
     def test_describe_without_or_beyond_estimate(self):
         p = P()
         p.phase = P.COPYING
+        p.feed_item(">", "f", 100, "new")
+        p.feed_progress("  100 100%  1.00kB/s  0:00:00 (xfr#1, ir-chk=5/7)")
+        self.assertIn("copying | 100.0B | 1 file | 1.0K/s", p.describe())
         p.feed_item(".", "f", 5000, "a")
-        self.assertIn("reviewed 4.9K | 1 files", p.describe())
+        self.assertIn("copying | 5.0K | 2 files | 1.0K/s", p.describe())
+        # an estimate that arrives during the run adds the totals
+        p.set_totals(10000, 4)
+        self.assertIn("copying | 5.0K of 9.8K (51%) | 2 of 4 files | 1.0K/s", p.describe())
+        # an estimate is only taken once
+        p.set_totals(1, 1)
+        self.assertEqual((p.total_bytes, p.total_files), (10000, 4))
         # source grew since the estimate: never more than 100%
         q = P(total_bytes=100, total_files=1)
         q.phase = P.COPYING
         q.feed_item(".", "f", 300, "a")
         q.feed_item(".", "f", 300, "b")
-        self.assertIn("reviewed 600.0B of 600.0B (100%) | 2 of 2 files", q.describe())
+        self.assertIn("600.0B of 600.0B (100%) | 2 of 2 files", q.describe())
         # empty source
         e = P(total_bytes=0, total_files=0)
         e.phase = P.FINISHING
@@ -268,7 +278,7 @@ class LocalProgressTest(unittest.TestCase):
         p = it.progress
         self.assertEqual((p.files, p.bytes), (1, 300000))
         self.assertEqual((p.reviewed_files, p.reviewed_bytes), (3, 900000))
-        self.assertIn("reviewed 878.9K of 878.9K (100%) | 3 of 3 files | copied 1 file, 293.0K",
+        self.assertIn("878.9K of 878.9K (100%) | 3 of 3 files |",
                       p.describe())
 
     def test_conflicts_counted(self):
@@ -346,7 +356,7 @@ class RemoteProgressTest(RemoteBase):
             self.runner.run_item(back, lambda t: None, m.DEFAULT_RSYNC_OPTS)
             p = back.progress
             self.assertEqual((p.files, p.reviewed_files, p.reviewed_bytes), (0, 3, 500000), host)
-            self.assertIn("(100%) | 3 of 3 files | copied 0 files", p.describe())
+            self.assertIn("(100%) | 3 of 3 files |", p.describe())
 
 
 class AppProgressTextTest(unittest.TestCase):

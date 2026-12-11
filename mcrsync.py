@@ -2115,6 +2115,12 @@ class Progress:
         self.conflicts = 0
         self.conflict_bytes = 0     # rclone only - rsync doesn't report it
 
+    def set_totals(self, total_bytes, total_files):
+        """The item's size estimate, if it wasn't ready when the run began."""
+        if self.total_bytes is None:
+            self.total_files = total_files
+            self.total_bytes = total_bytes
+
     @property
     def copied_files(self):
         return self.listed_files if self.dry_run else self.files
@@ -2231,18 +2237,20 @@ class Progress:
                 # the estimate may be a bit stale - never show more than 100%
                 total = max(self.total_bytes, self.reviewed_bytes)
                 pct = 100.0 * self.reviewed_bytes / total if total else 100.0
-                parts.append("reviewed {} of {} ({:.0f}%)".format(
+                parts.append("{} of {} ({:.0f}%)".format(
                     Progress.short_size(self.reviewed_bytes), Progress.short_size(total), pct))
             else:
-                parts.append("reviewed {}".format(Progress.short_size(self.reviewed_bytes)))
+                parts.append(Progress.short_size(self.reviewed_bytes))
             if self.total_files is not None:
                 parts.append("{:,} of {:,} files".format(
                     self.reviewed_files, max(self.total_files, self.reviewed_files)))
             else:
-                parts.append("{:,} files".format(self.reviewed_files))
-            parts.append("{} {:,} file{}, {}".format(
-                "would copy" if self.dry_run else "copied", self.copied_files,
-                "" if self.copied_files == 1 else "s", Progress.short_size(self.copied_bytes)))
+                parts.append("{:,} file{}".format(
+                    self.reviewed_files, "" if self.reviewed_files == 1 else "s"))
+            if self.dry_run:
+                parts.append("would copy {:,} file{}, {}".format(
+                    self.copied_files, "" if self.copied_files == 1 else "s",
+                    Progress.short_size(self.copied_bytes)))
             if self.speed is not None and not self.dry_run:
                 parts.append(Progress.short_size(self.speed) + "/s")
             if self.conflicts:
@@ -2314,6 +2322,9 @@ class Runner:
         item.error_text = ""
         item.copied_files = 0
         item.progress = Progress(dry_run, item.size_bytes, item.size_files)
+        # the size estimate may have finished while Progress was being made
+        if item.has_size():
+            item.progress.set_totals(item.size_bytes, item.size_files)
         # Our "don't clobber newer target files" safety net relies on -u.
         if not self.flags().has_update(opts):
             log_cb("WARNING: -u/--update not in {} options - newer target files may be "
@@ -4192,15 +4203,14 @@ HELP_TEXT = [
     "  --log-file, --stats..., ...) are refused.",
     "",
     "LIVE PROGRESS (bottom of NAV, QUEUE and RUN LOG views while running)",
-    "  > #3 photos | copying | reviewed 812.4M of 1.7G (47%) |",
-    "    1,234 of 8,000 files | copied 4 files, 1.1M | 301.3K/s | 4m 05s |",
-    "    now: 2019/img_0123.jpg",
-    "  'reviewed' counts every file rsync has checked - copied, or already",
-    "  up to date on the target - against the item's SIZE estimate, so the",
-    "  percentage reaches 100% (a bit less if there are conflicts: rsync",
-    "  doesn't report the size of files it skips because the target is",
-    "  newer; they are counted as files and shown as 'N conflicts').",
-    "  'copied' is what was actually transferred.",
+    "  > #3 photos | copying | 812.4M of 1.7G (47%) | 1,234 of 8,000 files |",
+    "    301.3K/s | 4m 05s | now: 2019/img_0123.jpg",
+    "  The counts are every file rsync has gone through - copied, or already",
+    "  up to date on the target - against the item's SIZE estimate (once it",
+    "  is ready), so the percentage reaches 100% (a bit less if there are",
+    "  conflicts: rsync doesn't report the size of files it skips because",
+    "  the target is newer; they are counted as files and shown as",
+    "  'N conflicts'). A dry run adds what it would copy.",
     "  Phases of each item:",
     "    preparing   Checking the target, creating its folder",
     "    scanning    rsync builds the file list - on big folders over SSH",
@@ -4496,6 +4506,9 @@ class App:
             else:
                 item.size_bytes, item.size_files = size
                 item.size_state = "done"
+                # an item may start running before its estimate is ready
+                if item.progress is not None and item.status == STATUS_RUNNING:
+                    item.progress.set_totals(*size)
 
     def compute_progress_and_eta(self):
         """Returns (percent_done, eta_seconds_or_None) for the queue, or

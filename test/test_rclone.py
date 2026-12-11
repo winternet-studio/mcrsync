@@ -240,7 +240,7 @@ class RcloneParseTest(unittest.TestCase):
                              "transferring": [{"name": "big.iso", "bytes": 5, "size": 50}]})
         self.assertEqual((p.reviewed_bytes, p.reviewed_files, p.current), (80, 3, "big.iso"))
         text = p.describe()
-        for part in ("reviewed 80.0B of 100.0B (80%)", "3 of 4 files", "1 conflict", "2.0K/s",
+        for part in ("80.0B of 100.0B (80%) | 3 of 4 files", "1 conflict", "2.0K/s",
                      "now: big.iso"):
             self.assertIn(part, text)
         p.feed_rclone_stats({"bytes": "garbage"})
